@@ -1,5 +1,197 @@
-<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>WalkieConnect</title><style>*{box-sizing:border-box}body{background:#0c1421;color:#edf5ff;font:16px system-ui;margin:0}main{max-width:620px;margin:35px auto;padding:20px}section{background:#172437;border:1px solid #30425a;border-radius:20px;padding:22px;margin:16px 0}h1{font-size:32px;margin:0}p{line-height:1.5;color:#b9c9da}button,textarea{font:inherit;border-radius:10px;padding:12px;width:100%;margin:6px 0}button{background:#65e0b0;color:#09291d;border:0;font-weight:700;cursor:pointer}button.secondary{background:#30425a;color:white}button:disabled{opacity:.4}textarea{background:#0c1421;color:white;border:1px solid #40536c;resize:vertical}small{color:#b9c9da}#status{color:#65e0b0}#live{color:#ff9696;font-weight:bold}audio{width:100%} [hidden]{display:none!important}</style><main><h1>◉ WalkieConnect V1.1</h1><p>Private local audio • Laptop to phone</p><section id="choose"><h2>Choose your device</h2><button id="sender">Laptop · Share microphone</button><button id="receiver" class="secondary">Mobile · Listen only</button></section><section id="panel" hidden><h2 id="role"></h2><p id="status">Not connected</p><p id="live" hidden>● MICROPHONE ACTIVE</p><div id="sendUI" hidden><p>Only start sharing with the knowledge and permission of people whose audio may be captured.</p><button id="start">Allow microphone and create pairing code</button></div><div id="pair" hidden><label id="inLabel" for="incoming"></label><textarea id="incoming" rows="4" placeholder="Paste pairing code"></textarea><button id="apply">Accept pairing code</button></div><div id="out" hidden><label for="outgoing">Your pairing code</label><textarea id="outgoing" readonly rows="4"></textarea><button id="copy" class="secondary">Copy code</button></div><p id="verify" hidden></p><button id="approve" hidden>Codes match — enable live audio</button><audio id="audio" controls playsinline hidden></audio><button id="play" hidden>Play incoming audio</button><p id="diag">Waiting for connection</p><label>Microphone level (laptop)</label><meter id="meter" min="0" max="1" value="0" style="width:100%"></meter><button id="stop" class="secondary">Stop and disconnect</button></section><small>Audio is encrypted in transit using WebRTC. No recording, external signaling server or relay. Keep both pages open. Pairing codes must be exchanged privately.</small></main><script>
-'use strict';const $=id=>document.getElementById(id);let pc,stream,role,approved=false,remoteStream,ctx,analyser,timer; const show=(id,on=true)=>$(id).hidden=!on;const status=s=>$('status').textContent=s;const fail=e=>status('Error: '+e.message);const run=fn=>async()=>{try{await fn()}catch(e){fail(e)}};function setup(r){role=r;show('choose',false);show('panel');$('role').textContent=r==='send'?'Laptop transmitter':'Mobile receiver';pc=new RTCPeerConnection({iceServers:[]});pc.onconnectionstatechange=()=>{status(pc.connectionState);if(['failed','closed','disconnected'].includes(pc.connectionState)){if(stream)stream.getTracks().forEach(t=>t.enabled=false);show('live',false);if(pc.connectionState==='failed')stop();}};pc.ontrack=e=>{remoteStream=e.streams[0]||new MediaStream([e.track]);if(approved){$('audio').srcObject=remoteStream;show('audio');show('play');}};timer=setInterval(async()=>{if(!pc||pc.signalingState==='closed')return;try{let lines=['Connection: '+pc.connectionState,'ICE: '+pc.iceConnectionState,'Approved: '+approved];if(stream)lines.push('Mic: '+stream.getAudioTracks().map(t=>t.readyState+' / '+(t.enabled?'enabled':'muted')).join(', '));if(role==='receive')lines.push('Playback: '+($('audio').paused?'paused':'playing'));(await pc.getStats()).forEach(r=>{if(r.type==='inbound-rtp'&&r.kind==='audio')lines.push('Received bytes: '+r.bytesReceived);if(r.type==='outbound-rtp'&&r.kind==='audio')lines.push('Sent bytes: '+r.bytesSent)});$('diag').textContent=lines.join(' | ');if(analyser){let a=new Float32Array(analyser.fftSize);analyser.getFloatTimeDomainData(a);$('meter').value=Math.min(1,Math.sqrt(a.reduce((v,x)=>v+x*x,0)/a.length)*5)}}catch(e){$('diag').textContent=e.message}},1000);if(r==='send')show('sendUI');else{show('pair');$('inLabel').textContent='Paste laptop pairing code';}}
-async function gather(){if(pc.iceGatheringState==='complete')return;await new Promise((resolve,reject)=>{let timer=setTimeout(()=>{pc.removeEventListener('icegatheringstatechange',check);reject(new Error('Local ICE gathering timed out. Restart pairing.'))},15000);function check(){if(pc.iceGatheringState==='complete'){clearTimeout(timer);pc.removeEventListener('icegatheringstatechange',check);resolve()}}pc.addEventListener('icegatheringstatechange',check);check()});}function output(){ $('outgoing').value=btoa(JSON.stringify(pc.localDescription.toJSON()));show('out');}function parse(type){let d=JSON.parse(atob($('incoming').value.trim()));if(d.type!==type||typeof d.sdp!=='string'||d.sdp.length>100000)throw Error('Invalid pairing code');return d}async function verification(){let fingerprints=[pc.localDescription.sdp,pc.remoteDescription.sdp].map(s=>{let m=s.match(/a=fingerprint:sha-256 ([0-9A-F:]+)/i);if(!m)throw Error('Missing fingerprint');return m[1].toUpperCase()}).sort().join('|');let hash=await crypto.subtle.digest('SHA-256',new TextEncoder().encode(fingerprints));let code=Array.from(new Uint8Array(hash).slice(0,6),x=>x.toString(16).padStart(2,'0')).join('').toUpperCase();$('verify').textContent='Compare on both devices: '+code;show('verify');show('approve');status('Compare security codes before enabling audio');}
-$('sender').onclick=run(()=>setup('send'));$('receiver').onclick=run(()=>setup('receive'));$('start').onclick=run(async()=>{if(!navigator.mediaDevices?.getUserMedia)throw Error('Open laptop page on localhost or HTTPS');$('start').disabled=true;try{stream=await navigator.mediaDevices.getUserMedia({audio:true,video:false});stream.getTracks().forEach(t=>{t.enabled=false;pc.addTransceiver(t,{direction:'sendonly',streams:[stream]})});await pc.setLocalDescription(await pc.createOffer());await gather();output();show('pair');$('inLabel').textContent='Paste mobile reply code';status('Waiting for mobile reply — audio muted');}catch(e){stop();throw e}});$('apply').onclick=run(async()=>{await pc.setRemoteDescription(parse(role==='send'?'answer':'offer'));if(role==='receive'){await pc.setLocalDescription(await pc.createAnswer());await gather();output()}show('pair',false);await verification()});$('approve').onclick=run(async()=>{if(pc.connectionState==='failed'||pc.connectionState==='closed')throw Error('Connection unavailable');if(role==='send'){stream.getTracks().forEach(t=>t.enabled=true);show('live');try{ctx=new AudioContext();await ctx.resume();analyser=ctx.createAnalyser();ctx.createMediaStreamSource(stream).connect(analyser)}catch(e){console.warn(e)}}else{show('audio');show('play');if(remoteStream){$('audio').srcObject=remoteStream;try{await $('audio').play()}catch(e){status('Tap Play incoming audio')}}}approved=true;show('approve',false);status('Audio enabled — '+pc.connectionState)});$('play').onclick=run(async()=>{if(!approved||!remoteStream)throw Error('Approve pairing and wait for incoming track');$('audio').srcObject=remoteStream;$('audio').muted=false;$('audio').volume=1;await $('audio').play();status('Playback started')});$('copy').onclick=run(async()=>{await navigator.clipboard.writeText($('outgoing').value);status('Pairing code copied')});function stop(){clearInterval(timer);if(ctx)ctx.close();show('play',false);if(stream)stream.getTracks().forEach(t=>t.stop());if(pc)pc.close();$('audio').srcObject=null;show('live',false);show('approve',false);show('pair',false);show('out',false);show('sendUI',false);status('Disconnected. Reload to start a new session.')} $('stop').onclick=stop;window.addEventListener('pagehide',stop);
-</script></html>
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="theme-color" content="#101b2b">
+<title>WalkieConnect V1.2</title>
+<style>
+:root{color-scheme:dark;--bg:#0b1422;--panel:#15243a;--line:#2b405c;--mint:#68e0b4;--blue:#75a9ff;--muted:#b7c7d9;--danger:#ff8d8d}
+*{box-sizing:border-box}body{margin:0;background:radial-gradient(ellipse at top,#1b3150 0,#0b1422 58%);color:#eef5ff;font:16px system-ui,-apple-system,Segoe UI,sans-serif;min-height:100vh}
+main{max-width:680px;margin:28px auto;padding:18px}.brand{display:flex;align-items:center;gap:12px}.logo{width:46px;height:46px;border-radius:14px;background:#1e3c50;display:grid;place-items:center;color:var(--mint);font-size:26px}
+h1{font-size:clamp(27px,6vw,36px);margin:0}h2{margin:0 0 8px;font-size:21px}p{color:var(--muted);line-height:1.5}.sub{margin:5px 0 20px}
+.card{background:linear-gradient(145deg,#192b43,#122035);border:1px solid var(--line);border-radius:20px;padding:22px;margin:15px 0;box-shadow:0 12px 30px #0003}
+button,input{font:inherit;border-radius:12px;padding:13px 15px;width:100%;margin:6px 0}button{border:0;background:var(--mint);color:#09251d;font-weight:750;cursor:pointer}button.secondary{background:#304966;color:#f4f8ff}button.outline{background:transparent;border:1px solid #52708f;color:#eef5ff}button:disabled{opacity:.45;cursor:not-allowed}
+input{background:#0c1728;border:1px solid #49617d;color:white;letter-spacing:5px;text-align:center;font-size:25px;font-weight:750}
+label{display:block;color:var(--muted);font-size:14px;margin-top:12px}
+.code{font-size:clamp(38px,10vw,54px);font-weight:850;letter-spacing:9px;text-align:center;color:var(--mint);background:#0b1727;border:1px solid #35506e;border-radius:16px;padding:18px 8px;margin:14px 0;font-variant-numeric:tabular-nums}
+.status{color:var(--mint);font-weight:700}.muted{color:var(--muted)}.row{display:flex;gap:10px}.row>*{flex:1}.pill{display:inline-block;border:1px solid #39785f;color:var(--mint);border-radius:99px;padding:4px 10px;font-size:12px}
+#log{font-size:13px;white-space:pre-wrap;overflow-wrap:anywhere;color:#bdd0e5;background:#0a1422;padding:12px;border-radius:12px}
+meter{width:100%;height:16px}audio{width:100%;margin-top:10px}
+.hidden{display:none!important}.foot{font-size:12px;color:#91a5bc;margin:18px 2px}
+</style>
+</head>
+<body>
+<main>
+ <div class="brand"><div class="logo">◉</div><div><h1>WalkieConnect</h1><div class="muted">V1.2 · Laptop to mobile · Local Wi-Fi</div></div></div>
+ <p class="sub">Live one-way audio. Your laptop microphone is shared only after you allow it and approve the connection.</p>
+
+ <section class="card" id="deviceCard">
+  <h2>Choose this device</h2>
+  <p>Use the laptop as the transmitter and the phone as the receiver.</p>
+  <button id="hostBtn">Laptop · Create 5-digit code</button>
+  <button id="guestBtn" class="secondary">Mobile · Enter code</button>
+ </section>
+
+ <section class="card hidden" id="hostCard">
+  <span class="pill">LAPTOP TRANSMITTER</span><h2 style="margin-top:12px">Your pairing code</h2>
+  <p id="hostStatus" class="status">Preparing secure session…</p>
+  <div class="code" id="pairCode">-----</div>
+  <p>On your mobile, choose “Mobile · Enter code” and type this number. Keep this page open.</p>
+  <label>Microphone input level</label><meter id="micMeter" min="0" max="1" value="0"></meter>
+  <p id="hostApproval" class="muted">Waiting for your mobile to join…</p>
+  <button id="approveBtn" class="hidden">Approve mobile and start audio</button>
+  <button id="hostStop" class="secondary">Stop session</button>
+ </section>
+
+ <section class="card hidden" id="guestCard">
+  <span class="pill">MOBILE RECEIVER</span><h2 style="margin-top:12px">Join laptop</h2>
+  <p>Enter the five-digit number shown on the laptop.</p>
+  <label for="codeInput">5-digit pairing code</label>
+  <input id="codeInput" inputmode="numeric" autocomplete="one-time-code" maxlength="5" placeholder="12345">
+  <button id="joinBtn">Connect to laptop</button>
+  <p id="guestStatus" class="status">Not connected</p>
+  <audio id="remoteAudio" controls playsinline></audio>
+  <button id="playBtn" class="secondary hidden">Play incoming audio</button>
+  <button id="guestStop" class="secondary">Disconnect</button>
+ </section>
+
+ <section class="card hidden" id="diagCard">
+  <h2>Connection diagnostics</h2><div id="log">Waiting…</div>
+ </section>
+ <p class="foot">Audio is transmitted peer-to-peer using WebRTC encryption. Firebase is used only to exchange pairing and connection information, not to carry or record audio. Keep both browser pages open. Pairing codes expire after five minutes.</p>
+</main>
+<script type="module">
+import { initializeApp } from "https://www.gstatic.com/firebasejs/11.10.0/firebase-app.js";
+import { getAuth, signInAnonymously } from "https://www.gstatic.com/firebasejs/11.10.0/firebase-auth.js";
+import { getDatabase, ref, get, set, update, push, onValue, onChildAdded, onDisconnect, remove } from "https://www.gstatic.com/firebasejs/11.10.0/firebase-database.js";
+
+const firebaseConfig = {
+  apiKey: "AIzaSyDHtmqyFoL6gPYV2TmPEiSXQUlps_dZADA",
+  authDomain: "walkieconnect.firebaseapp.com",
+  databaseURL: "https://walkieconnect-default-rtdb.asia-southeast1.firebasedatabase.app",
+  projectId: "walkieconnect",
+  storageBucket: "walkieconnect.firebasestorage.app",
+  messagingSenderId: "95298152142",
+  appId: "1:95298152142:web:fad278085d14e82478929f"
+};
+const app=initializeApp(firebaseConfig), auth=getAuth(app), db=getDatabase(app);
+const $=id=>document.getElementById(id);
+let pc=null, stream=null, code=null, sessionRef=null, user=null, role=null, remoteStream=null, approved=false;
+let unsubAnswer=null, unsubHostCandidates=null, unsubGuestCandidates=null, candidateQueue=[], micCtx=null, meterTimer=null;
+const expiryMs=5*60*1000;
+const iceConfig={iceServers:[{urls:"stun:stun.l.google.com:19302"}]};
+function show(id,on=true){$(id).classList.toggle("hidden",!on)}
+function say(id,msg){$(id).textContent=msg}
+function diag(msg){$("log").textContent=msg}
+function setStatus(msg){if(role==="host")say("hostStatus",msg);else say("guestStatus",msg)}
+function fail(err){console.error(err);setStatus("Error: "+(err?.message||err));diag("Error: "+(err?.message||err));}
+async function login(){if(!auth.currentUser){await signInAnonymously(auth)}user=auth.currentUser;return user}
+function makeCode(){return String(Math.floor(10000+Math.random()*90000))}
+function newPeer(){
+ pc=new RTCPeerConnection(iceConfig);
+ pc.onconnectionstatechange=()=>{setStatus("Peer connection: "+pc.connectionState);refreshDiag()};
+ pc.oniceconnectionstatechange=refreshDiag;
+ pc.ontrack=e=>{
+  remoteStream=e.streams?.[0]||new MediaStream([e.track]);
+  $("remoteAudio").srcObject=remoteStream;
+  show("playBtn",true);
+  $("remoteAudio").play().then(()=>say("guestStatus","Audio is playing")).catch(()=>say("guestStatus","Connected. Tap Play incoming audio."));
+ };
+ pc.onicecandidate=async e=>{
+  if(!e.candidate||!sessionRef)return;
+  try{const path=role==="host"?"hostCandidates":"guestCandidates";await set(push(ref(db,sessionRef+"/"+path)),e.candidate.toJSON())}
+  catch(err){console.warn("ICE candidate write failed",err)}
+ };
+}
+async function addCandidate(candidate){
+ if(!pc||!candidate)return;
+ try{if(pc.remoteDescription)await pc.addIceCandidate(new RTCIceCandidate(candidate));else candidateQueue.push(candidate)}
+ catch(e){console.warn("Candidate skipped",e)}
+}
+async function flushCandidates(){for(const c of candidateQueue.splice(0)){await addCandidate(c)}}
+function listenCandidates(path){
+ const unsub=onChildAdded(ref(db,sessionRef+"/"+path),snap=>{const c=snap.val();if(c)addCandidate(c)});
+ return unsub;
+}
+async function startHost(){
+ role="host";show("deviceCard",false);show("hostCard");show("diagCard");setStatus("Signing in…");
+ await login();
+ const mic=await navigator.mediaDevices.getUserMedia({audio:{echoCancellation:true,noiseSuppression:true,autoGainControl:true},video:false});
+ stream=mic;
+ newPeer();
+ stream.getAudioTracks().forEach(t=>{t.enabled=false;pc.addTrack(t,stream)});
+ micCtx=new AudioContext();const analyser=micCtx.createAnalyser();micCtx.createMediaStreamSource(stream).connect(analyser);
+ const arr=new Float32Array(analyser.fftSize);
+ meterTimer=setInterval(()=>{analyser.getFloatTimeDomainData(arr);const rms=Math.sqrt(arr.reduce((s,x)=>s+x*x,0)/arr.length);$("micMeter").value=Math.min(1,rms*5)},180);
+ let chosen;
+ for(let i=0;i<12;i++){const c=makeCode(),r=ref(db,"sessions/"+c),s=await get(r);if(!s.exists()){chosen=c;code=c;sessionRef="sessions/"+c;break}}
+ if(!chosen)throw Error("Could not allocate a code. Please retry.");
+ const createdAt=Date.now(), expiresAt=createdAt+expiryMs;
+ await set(ref(db,sessionRef),{hostUid:user.uid,createdAt,expiresAt,status:"waiting"});
+ await onDisconnect(ref(db,sessionRef)).remove();
+ const offer=await pc.createOffer();await pc.setLocalDescription(offer);
+ await update(ref(db,sessionRef),{offer:{type:pc.localDescription.type,sdp:pc.localDescription.sdp}});
+ $("pairCode").textContent=code;setStatus("Waiting for mobile to join…");
+ unsubGuestCandidates=listenCandidates("guestCandidates");
+ unsubAnswer=onValue(ref(db,sessionRef+"/answer"),async snap=>{
+  if(!snap.exists()||pc.remoteDescription)return;
+  try{await pc.setRemoteDescription(new RTCSessionDescription(snap.val()));await flushCandidates();say("hostApproval","Mobile connected. Approve to start sharing your microphone.");show("approveBtn",true);setStatus("Mobile joined · awaiting your approval")}
+  catch(e){fail(e)}
+ });
+ refreshDiag();
+}
+async function joinGuest(){
+ role="guest";show("deviceCard",false);show("guestCard");show("diagCard");setStatus("Signing in…");
+ const entered=$("codeInput").value.trim();
+ if(!/^\d{5}$/.test(entered))throw Error("Enter exactly five digits.");
+ await login();code=entered;sessionRef="sessions/"+code;
+ const snap=await get(ref(db,sessionRef));
+ if(!snap.exists())throw Error("Code not found. Check the number and try again.");
+ const data=snap.val();
+ if(Date.now()>Number(data.expiresAt||0))throw Error("This code has expired. Ask the laptop to create a new one.");
+ if(data.hostUid===user.uid)throw Error("Use a different device to join this session.");
+ if(data.guestUid)throw Error("This code has already been used.");
+ await set(ref(db,sessionRef+"/guestUid"),user.uid);
+ newPeer();await pc.setRemoteDescription(new RTCSessionDescription(data.offer));await flushCandidates();
+ unsubHostCandidates=listenCandidates("hostCandidates");
+ const answer=await pc.createAnswer();await pc.setLocalDescription(answer);
+ await set(ref(db,sessionRef+"/answer"),{type:pc.localDescription.type,sdp:pc.localDescription.sdp});
+ setStatus("Joining laptop… waiting for approval");
+ refreshDiag();
+}
+async function approve(){
+ if(role!=="host"||!stream)throw Error("Only the laptop can approve.");
+ stream.getAudioTracks().forEach(t=>t.enabled=true);approved=true;
+ await update(ref(db,sessionRef),{status:"approved"});
+ say("hostApproval","Microphone is live. Mobile can now hear the laptop.");
+ setStatus("Audio transmitting · "+pc.connectionState);
+}
+async function refreshDiag(){
+ if(!pc)return;
+ const lines=["Role: "+role,"Peer: "+pc.connectionState,"ICE: "+pc.iceConnectionState,"Signaling: "+pc.signalingState,"Microphone: "+(stream?stream.getAudioTracks().map(t=>t.readyState+(t.enabled?" · live":" · muted")).join(", "):"not active"),"Session code: "+(code||"—")];
+ try{const stats=await pc.getStats();stats.forEach(r=>{if(r.type==="outbound-rtp"&&r.kind==="audio")lines.push("Audio sent: "+(r.bytesSent||0)+" bytes");if(r.type==="inbound-rtp"&&r.kind==="audio")lines.push("Audio received: "+(r.bytesReceived||0)+" bytes")})}catch{}
+ diag(lines.join("\n"));
+}
+async function stop(){
+ if(meterTimer)clearInterval(meterTimer);meterTimer=null;
+ if(unsubAnswer)unsubAnswer();if(unsubHostCandidates)unsubHostCandidates();if(unsubGuestCandidates)unsubGuestCandidates();
+ if(micCtx)await micCtx.close().catch(()=>{});micCtx=null;
+ if(stream)stream.getTracks().forEach(t=>t.stop());stream=null;
+ if(pc)pc.close();pc=null;
+ if(role==="host"&&sessionRef){await remove(ref(db,sessionRef)).catch(()=>{})}
+ $("remoteAudio").srcObject=null;remoteStream=null;approved=false;
+ show("hostCard",false);show("guestCard",false);show("diagCard",false);show("deviceCard",true);
+ code=null;sessionRef=null;role=null;candidateQueue=[];
+}
+$("hostBtn").addEventListener("click",async()=>{try{await startHost()}catch(e){fail(e)}});
+$("guestBtn").addEventListener("click",()=>{show("deviceCard",false);show("guestCard");show("diagCard");role="guest";say("guestStatus","Enter the code from your laptop.")});
+$("joinBtn").addEventListener("click",async()=>{try{await joinGuest()}catch(e){fail(e)}});
+$("approveBtn").addEventListener("click",async()=>{try{await approve()}catch(e){fail(e)}});
+$("playBtn").addEventListener("click",async()=>{try{await $("remoteAudio").play();say("guestStatus","Audio playback started")}catch(e){fail(e)}});
+$("hostStop").addEventListener("click",stop);$("guestStop").addEventListener("click",stop);
+$("codeInput").addEventListener("input",e=>{e.target.value=e.target.value.replace(/\D/g,"").slice(0,5)});
+window.addEventListener("pagehide",()=>{if(role==="host"&&sessionRef)remove(ref(db,sessionRef)).catch(()=>{});if(stream)stream.getTracks().forEach(t=>t.stop())});
+</script>
+</body>
+</html>
